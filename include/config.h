@@ -4,7 +4,7 @@
 // WIFI CONFIGURATION
 // ========================================
 
-#define WIFI_SSID               "rizprat"
+#define WIFI_SSID               "siapa"
 #define WIFI_PASSWORD           "12345678"
 
 // ========================================
@@ -14,8 +14,8 @@
 // Contoh produksi:        "https://siforlock.example.com"
 // Jangan akhiri dengan tanda slash (/)
 
-#define API_BASE_URL            "http://192.168.1.13:8000"
-#define DOOR_SLUG               "pintu-sistem-infor"
+#define API_BASE_URL            "http://192.168.1.100:8000"
+#define DOOR_SLUG               "pintu"
 
 // ========================================
 // SYNC & NETWORK TIMING
