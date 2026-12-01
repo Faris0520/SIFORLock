@@ -1,8 +1,10 @@
-
 #include <Arduino.h>
 #include <Wire.h>
 #include <string.h>
 #include <esp_arduino_version.h>
+
+#include "config.h"
+#include "api_client.h"
 
 // ========================================
 // PIN CONFIGURATION
@@ -78,6 +80,20 @@ void buzzerSuccess() {
 
 void buzzerError() {
   buzzerBeep(500, 300);
+}
+
+void buzzerEnrollReady() {
+  buzzerBeep(1800, 80);
+  delay(60);
+  buzzerBeep(1800, 80);
+}
+
+void buzzerEnrollCaptured() {
+  buzzerBeep(1800, 70);
+  delay(50);
+  buzzerBeep(2200, 70);
+  delay(50);
+  buzzerBeep(2800, 120);
 }
 
 // ========================================
@@ -613,8 +629,55 @@ bool initReader() {
 }
 
 // ========================================
-// PRINT UID
+// RELAY / DOOR LOCK CONTROL (NON-BLOCKING)
 // ========================================
+
+bool doorUnlocked = false;
+unsigned long doorUnlockUntilMs = 0;
+
+void setupDoorLock() {
+#if RELAY_PIN >= 0
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, RELAY_ACTIVE_LOW ? HIGH : LOW);
+  Serial.print("[OK] Relay lock initialized on GPIO ");
+  Serial.println(RELAY_PIN);
+#endif
+}
+
+void unlockDoor(uint16_t seconds) {
+  doorUnlocked = true;
+  doorUnlockUntilMs = millis() + (static_cast<unsigned long>(seconds) * 1000UL);
+#if RELAY_PIN >= 0
+  digitalWrite(RELAY_PIN, RELAY_ACTIVE_LOW ? LOW : HIGH);
+#endif
+}
+
+void updateDoorLock() {
+  if (doorUnlocked && static_cast<long>(millis() - doorUnlockUntilMs) >= 0) {
+    doorUnlocked = false;
+#if RELAY_PIN >= 0
+    digitalWrite(RELAY_PIN, RELAY_ACTIVE_LOW ? HIGH : LOW);
+#endif
+    Serial.println("[LOCK] Pintu terkunci kembali.");
+  }
+}
+
+// ========================================
+// PRINT & FORMAT UID
+// ========================================
+
+String formatUIDHex(const uint8_t *uid, uint8_t uidLength) {
+  String result;
+  result.reserve(uidLength * 2);
+
+  for (uint8_t i = 0; i < uidLength; i++) {
+    char hex[3];
+    snprintf(hex, sizeof(hex), "%02X", uid[i]);
+    result += hex;
+  }
+
+  return result;
+}
 
 void printUID(uint8_t *uid, uint8_t uidLength) {
   Serial.print("UID: ");
@@ -656,6 +719,12 @@ void setup() {
   } else {
     Serial.println("[ERROR] Buzzer initialization failed.");
   }
+
+  // Relay lock initialization (opsional)
+  setupDoorLock();
+
+  // WiFi & REST API initialization (sync whitelist + NVS cache)
+  apiSetup();
 
   // I2C initialization
   Wire.begin(
@@ -700,6 +769,13 @@ void setup() {
 // ========================================
 
 void loop() {
+  // Update status relay kunci & koneksi/sync REST API
+  updateDoorLock();
+  apiLoop();
+
+  if (apiConsumeEnrollStarted()) {
+    buzzerEnrollReady();
+  }
 
   // Check reader health every 3 seconds
   if (millis() - lastHealthCheck >= 3000) {
@@ -781,11 +857,46 @@ void loop() {
   Serial.print("Card Type: ");
   Serial.println(cardTypeName(sak));
 
-  Serial.println("[STATUS] Berhasil dibaca.");
-  Serial.println("================================");
+  String uidHex = formatUIDHex(uid, uidLength);
 
-  // Passive buzzer success sound
-  buzzerSuccess();
+  Serial.print("UID (API): ");
+  Serial.println(uidHex);
+
+  if (apiIsEnrollMode()) {
+    Serial.println("[ENROLL] Mengirim UID kartu ke server...");
+    Serial.println("================================");
+
+    if (apiSubmitEnrollCard(uidHex)) {
+      buzzerEnrollCaptured();
+    } else {
+      buzzerError();
+    }
+
+    haltCard();
+    delay(500);
+    return;
+  }
+
+  bool granted = apiIsCardAuthorized(uidHex);
+
+  if (granted) {
+    uint16_t unlockSec = apiGetUnlockSeconds();
+    Serial.print("[AKSES] DIIZINKAN (buka ");
+    Serial.print(unlockSec);
+    Serial.println(" detik).");
+    Serial.println("================================");
+
+    unlockDoor(unlockSec);
+    buzzerSuccess();
+  } else {
+    Serial.println("[AKSES] DITOLAK (kartu tidak terdaftar / tidak aktif).");
+    Serial.println("================================");
+
+    buzzerError();
+  }
+
+  // Kirim log akses ke REST API (atau antrekan jika sedang offline)
+  apiRecordAccess(uidHex, granted);
 
   // Halt card
   haltCard();
